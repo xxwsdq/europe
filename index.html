@@ -1,0 +1,101 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Europa Politica</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1b2a;color:#e0e6ed;font:14px system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+#top{padding:6px 8px;background:#1b263b;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#map{flex:1;min-height:0;width:100%;background:#16324f}
+#panel{padding:8px;background:#1b263b;min-height:70px}
+#log{padding:4px 8px;background:#0a1420;font-size:12px;height:54px;overflow:auto;color:#9fb3c8}
+button,select,input{background:#2d4263;color:#fff;border:0;border-radius:6px;padding:7px 10px;font:inherit}button{cursor:pointer}button:hover{background:#3d5a8a}
+path{stroke:#0d1b2a;stroke-width:.6;cursor:pointer}path:hover{filter:brightness(1.3)}
+#lobby{position:fixed;inset:0;background:#0d1b2aee;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;z-index:9;padding:20px;text-align:center}
+.sel{stroke:#fff;stroke-width:2}.war{stroke:#f00;stroke-width:1.8}text{font-size:8px;fill:#fff;pointer-events:none;paint-order:stroke;stroke:#0008;stroke-width:2px;text-anchor:middle}
+</style></head><body>
+<div id="lobby"><h1>🌍 Europa Politica</h1><input id="nm" placeholder="Твоё имя" maxlength="14">
+<button onclick="mk(1)">Создать комнату (мультиплеер)</button><button onclick="mk(0)">Играть одному (с ботами)</button>
+<div><input id="code" placeholder="Код комнаты"> <button onclick="jn()">Войти</button></div><div id="msg">Загрузка карты…</div></div>
+<div id="top"></div><svg id="map" viewBox="0 0 1000 700"><g id="g"></g></svg><div id="panel">Выбери страну на карте</div><div id="log"></div>
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const N={Albania:"Албания",Austria:"Австрия",Belarus:"Беларусь",Belgium:"Бельгия","Bosnia and Herz.":"Босния",Bulgaria:"Болгария",Croatia:"Хорватия",Czechia:"Чехия",Denmark:"Дания",Estonia:"Эстония",Finland:"Финляндия",France:"Франция",Germany:"Германия",Greece:"Греция",Hungary:"Венгрия",Iceland:"Исландия",Ireland:"Ирландия",Italy:"Италия",Latvia:"Латвия",Lithuania:"Литва",Moldova:"Молдова",Montenegro:"Черногория","North Macedonia":"Сев. Македония",Netherlands:"Нидерланды",Norway:"Норвегия",Poland:"Польша",Portugal:"Португалия",Romania:"Румыния",Russia:"Россия",Serbia:"Сербия",Slovakia:"Словакия",Slovenia:"Словения",Spain:"Испания",Sweden:"Швеция",Switzerland:"Швейцария",Turkey:"Турция",Ukraine:"Украина","United Kingdom":"Великобритания"};
+// имя: [название, множитель дохода, множитель армии]
+const G={mon:["Монархия",1,1.15],rep:["Республика",1.1,1],dem:["Демократия",1.25,.9],com:["Коммунизм",1,1.2],fas:["Фашизм",.9,1.35],teo:["Теократия",1,1.1]};
+const PAL=["#e6194b","#3cb44b","#ffe119","#4363d8","#f58231","#911eb4","#46f0f0","#f032e6","#bcf60c","#fabebe","#008080","#e6beff","#9a6324","#fffac8","#800000","#aaffc3","#808000","#ffd8b1","#000075","#808080"];
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[<>&"]/g,"");
+let S,geo=[],nb=[],sz=[],my="host",peer,conns={},isHost=0,sel=null,conn,paths,proj,pth;
+$('top').innerHTML=Object.entries(G).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join("");$('top').innerHTML='<select id="gov">'+$('top').innerHTML+'</select><span id="info"></span>';
+d3.json("https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-110m.json").then(w=>{
+ const all=topojson.feature(w,w.objects.countries).features,na=topojson.neighbors(w.objects.countries.geometries),idx=[],pos={};
+ all.forEach((f,i)=>{if(N[f.properties.name]){pos[i]=idx.length;idx.push(i)}});
+ geo=idx.map(i=>all[i]);nb=idx.map(i=>na[i].filter(j=>j in pos).map(j=>pos[j]));
+ const ix=n=>geo.findIndex(f=>f.properties.name===n);
+ [["United Kingdom","France"],["United Kingdom","Netherlands"],["United Kingdom","Norway"],["Iceland","United Kingdom"],["Denmark","Sweden"],["Denmark","Norway"],["Estonia","Finland"],["Italy","Albania"],["Italy","Greece"],["Spain","Italy"],["Spain","France"],["Greece","Turkey"],["Poland","Sweden"],["Germany","Sweden"]].forEach(([a,b])=>{a=ix(a);b=ix(b);if(!nb[a].includes(b)){nb[a].push(b);nb[b].push(a)}});
+ proj=d3.geoConicConformal().rotate([-15,0]).center([0,54]).parallels([40,65]).scale(1500).translate([500,350]);pth=d3.geoPath(proj);
+ const main=f=>f.geometry.type==="Polygon"?f:f.geometry.coordinates.map(c=>({type:"Feature",geometry:{type:"Polygon",coordinates:c}})).sort((a,b)=>d3.geoArea(b)-d3.geoArea(a))[0];
+ const mp=geo.map(main);sz=mp.map(f=>Math.sqrt(d3.geoArea(f))*20);
+ const g=d3.select("#g");paths=g.selectAll("path").data(geo).join("path").attr("d",pth).attr("fill","#555").on("click",(e,d)=>{sel=geo.indexOf(d);if(S&&!S.started)send({t:"pick",x:sel,g:$('gov').value});ui()});
+ g.selectAll("text").data(geo.filter((f,i)=>sz[i]>.9)).join("text").attr("transform",f=>"translate("+pth.centroid(mp[geo.indexOf(f)])+")").text(f=>N[f.properties.name]);
+ d3.select("#map").call(d3.zoom().scaleExtent([1,8]).on("zoom",e=>g.attr("transform",e.transform)));
+ $('msg').textContent="Готово. Введи имя и начинай!";
+}).catch(()=>$('msg').textContent="Не удалось загрузить карту (нужен интернет)");
+
+const nm=i=>N[geo[i].properties.name],mem=L=>S.c.map((c,i)=>c.own===L?i:-1).filter(i=>i>=0),atWar=(a,b)=>S.wars.some(w=>w.includes(a)&&w.includes(b)),border=(L,T)=>mem(L).some(m=>nb[m].includes(T));
+const lead=pid=>{const p=S.pl[pid];return p&&p.cid!=null&&S.c[p.cid].own===p.cid?p.cid:null};
+const log=m=>{S.log.unshift(m);S.log.length=Math.min(S.log.length,30)};
+function newState(){return{t:0,started:0,win:null,wars:[],offers:[],log:[],pl:{},c:geo.map((f,i)=>({own:i,gov:Object.keys(G)[i%6],gold:30,army:20,col:PAL[i%PAL.length],pl:null}))}}
+function addPl(id,name){S.pl[id]={name:esc(name||"Игрок"),cid:null,col:PAL[(Object.keys(S.pl).length*3+1)%PAL.length]}}
+function mk(multi){if(!geo.length)return;isHost=1;S=newState();addPl("host",$('nm').value);$('lobby').style.display="none";
+ if(multi){const id="eu"+Math.random().toString(36).slice(2,8);peer=new Peer(id);
+  peer.on("open",()=>{S.code=id;bc()});peer.on("error",e=>alert("Сеть: "+e.type));
+  peer.on("connection",c=>{conns[c.peer]=c;c.on("data",m=>{if(m.k==="j"){addPl(c.peer,m.n);log(S.pl[c.peer].name+" вошёл");bc()}if(m.k==="a"){act(c.peer,m.a);bc()}});
+   c.on("close",()=>{const p=S.pl[c.peer];if(p&&p.cid!=null)S.c[p.cid].pl=null;delete S.pl[c.peer];delete conns[c.peer];bc()})})}
+ setInterval(tick,2000);bc()}
+function jn(){const code=$('code').value.trim();if(!code||!geo.length)return;peer=new Peer();
+ peer.on("error",e=>alert("Ошибка: "+e.type));
+ peer.on("open",id=>{my=id;conn=peer.connect(code);conn.on("open",()=>{conn.send({k:"j",n:$('nm').value});$('lobby').style.display="none"});
+  conn.on("data",m=>{if(m.k==="s"){S=m.S;ui()}})})}
+const send=a=>{if(isHost){act("host",a);bc()}else conn&&conn.send({k:"a",a})};
+const bc=()=>{ui();Object.values(conns).forEach(c=>c.open&&c.send({k:"s",S}))};
+
+function act(pid,a){const p=S.pl[pid];if(!p)return;
+ if(a.t==="pick"&&!S.started){const c=S.c[a.x];if(c&&(!c.pl||c.pl===pid)&&G[a.g]){if(p.cid!=null){S.c[p.cid].pl=null;S.c[p.cid].col=PAL[p.cid%PAL.length]}c.pl=pid;p.cid=a.x;c.gov=a.g;c.col=p.col}return}
+ if(a.t==="start"&&pid==="host"&&!S.started&&p.cid!=null){S.started=1;log("Игра началась!");return}
+ const A=lead(pid);if(A==null||!S.started||S.win)return;const me=S.c[A],T=a.x,R=T!=null?S.c[T].own:null;
+ if(a.t==="rec"&&me.gold>=20){me.gold-=20;me.army+=Math.round(10*G[me.gov][2])}
+ if(a.t==="war"&&R!==A&&!atWar(A,R)&&border(A,T)){S.wars.push([A,R]);log(`⚔ ${nm(A)} объявила войну: ${nm(R)}`)}
+ if(a.t==="atk"&&R!==A&&atWar(A,R)&&border(A,T))atk(A,T);
+ if(a.t==="peace"&&atWar(A,R)){if(S.c[R].pl)S.offers.push([A,R]);else if(Math.random()<.6)peace(A,R);else log(`${nm(R)} отвергла мир`)}
+ if(a.t==="acc"&&S.offers.some(o=>o[0]===a.x&&o[1]===A))peace(a.x,A)}
+function peace(a,b){S.wars=S.wars.filter(w=>!(w.includes(a)&&w.includes(b)));S.offers=S.offers.filter(o=>!(o.includes(a)&&o.includes(b)));log(`🕊 Мир: ${nm(a)} и ${nm(b)}`)}
+function atk(A,T){const R=S.c[T].own,a=S.c[A],r=S.c[R],x=a.army*.5,d=r.army*(T===R?1.3:1);if(x<5)return;
+ if(x>d){a.army=Math.max(0,a.army-d*.7);r.army*=.5;
+  if(T===R){S.c.forEach(c=>{if(c.own===R)c.own=A});S.wars=S.wars.filter(w=>!w.includes(R));S.offers=S.offers.filter(o=>!o.includes(R));log(`💥 ${nm(A)} полностью захватила ${nm(R)}!`)}
+  else{S.c[T].own=A;log(`🏴 ${nm(A)} захватила ${nm(T)}`)}}
+ else{a.army=Math.max(0,a.army-x*.6);r.army=Math.max(0,r.army-x*.4);log(`🛡 ${nm(T)} отбила атаку ${nm(A)}`)}}
+function ai(){S.c.forEach((c,i)=>{if(c.own!==i||c.pl)return;
+ if(c.gold>=40){c.gold-=20;c.army+=Math.round(10*G[c.gov][2])}
+ const m=mem(i),ts=[...new Set(m.flatMap(k=>nb[k]).filter(t=>S.c[t].own!==i).map(t=>S.c[t].own))];
+ const ws=S.wars.filter(w=>w.includes(i));
+ if(ws.length&&Math.random()<.04){const w=ws[0];peace(w[0],w[1]);return}
+ if(Math.random()<.25&&c.army>25&&ts.length){
+  const w=ts.find(t=>atWar(i,t));
+  if(w!=null){const T=m.flatMap(k=>nb[k]).find(t=>S.c[t].own===w&&!m.includes(t));if(T!=null)atk(i,T)}
+  else{const t=ts.sort((a,b)=>S.c[a].army-S.c[b].army)[0];if(c.army>S.c[t].army*1.4){S.wars.push([i,t]);log(`⚔ ${nm(i)} объявила войну: ${nm(t)}`)}}}})}
+function tick(){if(!S.started||S.win)return;S.t++;
+ S.c.forEach((c,i)=>{if(c.own===i)c.gold=Math.round((c.gold+(2+mem(i).reduce((a,m)=>a+sz[m],0)*2)*G[c.gov][1])*10)/10});
+ ai();const cnt={};S.c.forEach(c=>cnt[c.own]=(cnt[c.own]||0)+1);
+ const w=Object.keys(cnt).find(k=>cnt[k]>=geo.length*.6);if(w!=null){S.win=w;log(`🏆 ПОБЕДА: ${nm(+w)}!`)}bc()}
+
+function ui(){if(!S||!paths)return;const L=lead(my);
+ paths.attr("fill",(d,i)=>S.c[S.c[i].own].col).attr("class",(d,i)=>i===sel?"sel":(L!=null&&S.c[i].own!==L&&atWar(L,S.c[i].own)?"war":null));
+ const pls=Object.values(S.pl).map(p=>`<span style="color:${p.col}">●${p.name}${p.cid!=null?" ("+nm(p.cid)+")":""}</span>`).join(" ");
+ $('info').innerHTML=(S.code?`Код: <b>${S.code}</b> `:"")+pls+(S.started?` | Ход ${S.t}`:"")+(L!=null?` | 💰${Math.floor(S.c[L].gold)} ⚔${Math.round(S.c[L].army)}`:"")+(isHost&&!S.started?' <button onclick="send({t:\'start\'})">▶ Старт</button>':"")+(S.win?" | 🏆 "+nm(+S.win):"");
+ $('gov').style.display=S.started?"none":"";
+ let h=S.started?"":"Выбери страну на карте и тип правительства, затем жми ▶ Старт (только хозяин).<br>";
+ if(L!=null&&S.started)h+=`<button onclick="send({t:'rec'})">Набрать армию (20💰)</button> `;
+ if(sel!=null){const c=S.c[sel],R=c.own,r=S.c[R];h+=`<b>${nm(sel)}</b> — под властью: ${nm(R)} (${G[r.gov][0]}), армия ${Math.round(r.army)}${r.pl?" 👤"+S.pl[r.pl].name:" 🤖"}<br>`;
+  if(L!=null&&S.started&&R!==L){if(border(L,sel)){h+=atWar(L,R)?`<button onclick="send({t:'atk',x:${sel}})">⚔ Атаковать</button> <button onclick="send({t:'peace',x:${sel}})">🕊 Мир</button>`:`<button onclick="send({t:'war',x:${sel}})">Объявить войну</button>`}else h+="Нет общей границы"}
+  S.offers.filter(o=>o[1]===L&&true).forEach(o=>h+=` <button onclick="send({t:'acc',x:${o[0]}})">Принять мир от ${nm(o[0])}</button>`)}
+ $('panel').innerHTML=h;$('log').innerHTML=S.log.join("<br>")}
+</script></body></html>
